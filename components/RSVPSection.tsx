@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 const PANEL_API = "https://panel-invitados.vercel.app/api/confirmar";
 const RSVP_URL = "https://xv-camila-esther-aguilar-juarez.vercel.app";
 // Fecha límite: sábado 2 de enero de 2027 (fin del día). Debe coincidir con el texto visible.
+const TOPE_ABIERTO = 5;
 const DEADLINE = new Date(2027, 0, 2, 23, 59, 59, 999);
 
 type Estado = "confirmado" | "declino";
@@ -93,6 +94,9 @@ export default function RSVPSection() {
   const [cargado, setCargado] = useState(false);
   const [desconocido, setDesconocido] = useState(false);
   const [cerrado, setCerrado] = useState("");
+  // Link general (sin ?i=): el invitado escribe su nombre o familia y cuántos van.
+  const [abierto, setAbierto] = useState(false);
+  const [familia, setFamilia] = useState("");
   const [choice, setChoice] = useState<"yes" | "no" | null>(null);
   const [nombres, setNombres] = useState<string[]>([""]);
   const [nombresMenores, setNombresMenores] = useState<string[]>([]);
@@ -122,8 +126,11 @@ export default function RSVPSection() {
     setPasesUsar(urlP);
     setMenores(urlM);
     if (!para) {
-      // Sin link personalizado no se puede confirmar (el panel no sabría de quién es).
-      setDesconocido(true);
+      // Link general: se confirma escribiendo el nombre; el API crea la invitación.
+      setAbierto(true);
+      setPasesAsignados(TOPE_ABIERTO);
+      setPasesUsar(1);
+      setMenores(0);
       setCargado(true);
       return;
     }
@@ -132,7 +139,8 @@ export default function RSVPSection() {
       .then((resp) => {
         const d = resp && resp.invitado;
         if (!d) {
-          setDesconocido(true);
+          // No está en el panel (renombrada o link reenviado): se deja confirmar
+          // con ese nombre y el API crea la invitación, así no se pierde.
           setCargado(true);
           return;
         }
@@ -195,6 +203,11 @@ export default function RSVPSection() {
       setFeedback("Por favor elige si asistirás o no.");
       return;
     }
+    const fam = familia.trim().replace(/\s+/g, " ");
+    if (abierto && fam.length < 3) {
+      setFeedback("Escribe tu nombre o el de tu familia.");
+      return;
+    }
     let lista: string[] = [];
     if (choice === "yes") {
       const vacios = nombres.map((n, i) => (n.trim() ? -1 : i)).filter((i) => i >= 0);
@@ -214,11 +227,20 @@ export default function RSVPSection() {
     setLoading(true);
     setFeedback("");
     try {
+      if (abierto) {
+        const g = await fetch(`${PANEL_API}?nombre=${encodeURIComponent(fam)}&url_boda=${encodeURIComponent(RSVP_URL)}`)
+          .then((x) => x.json())
+          .catch(() => null);
+        if (g && g.invitado) {
+          setFeedback("Ya hay una invitación con ese nombre. Usa el enlace que te enviaron o escribe tu nombre completo.");
+          return;
+        }
+      }
       const r = await fetch(PANEL_API, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          nombre: nombrePara || "Invitado",
+          nombre: abierto ? fam : nombrePara || "Invitado",
           url_boda: RSVP_URL,
           estado,
           pases_confirmados: lista.length,
@@ -236,6 +258,17 @@ export default function RSVPSection() {
         return;
       }
       if (!r.ok || !d?.ok) throw new Error(String(r.status));
+      if (abierto) {
+        const pases = Math.max(1, lista.length);
+        const raw = new TextEncoder().encode(`${fam}|${pases}|0`);
+        let bin = "";
+        raw.forEach((b) => { bin += String.fromCharCode(b); });
+        const tok = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        try { window.history.replaceState(null, "", `${window.location.pathname}?i=${tok}`); } catch {}
+        setNombrePara(fam);
+        setPasesAsignados(pases);
+        setAbierto(false);
+      }
       setYaRespondio(true);
       setGracias({ estado, nombres: lista });
       if (estado === "confirmado") lanzarConfeti();
@@ -321,6 +354,20 @@ export default function RSVPSection() {
         </div>
       ) : (
         <div className="rv-bandeja">
+          {abierto && <span className="rv-para-lbl">Tu nombre o el de tu familia</span>}
+          {abierto && (
+            <input
+              type="text"
+              className="rv-input"
+              value={familia}
+              placeholder="Ej. Familia Aguilar Juárez"
+              aria-label="Tu nombre o el de tu familia"
+              maxLength={60}
+              autoComplete="off"
+              style={{ marginBottom: 14 }}
+              onChange={(e) => { pararAutoscroll(); setFamilia(e.target.value); }}
+            />
+          )}
           <p className="rv-q">&iquest;Me acompa&ntilde;ar&aacute;s?</p>
           <div className="rv-toggle" role="group" aria-label="¿Asistirás?">
             <button type="button" className={`rv-toggle-btn${choice === "yes" ? " on" : ""}`} aria-pressed={choice === "yes"} disabled={bloqueado} onClick={() => select("yes")}>
@@ -336,7 +383,9 @@ export default function RSVPSection() {
               {pasesAsignados > 1 && (
                 <>
                   <p className="rv-help">
-                    Tienes {pasesAsignados} pases reservados. Aumenta el n&uacute;mero de pases que vayas a ocupar.
+                    {abierto
+                      ? `¿Cuántas personas asistirán, contándote a ti? (máximo ${TOPE_ABIERTO})`
+                      : `Tienes ${pasesAsignados} pases reservados. Aumenta el número de pases que vayas a ocupar.`}
                   </p>
                   <div className="rv-ctr">
                     <button type="button" aria-label="Quitar un pase" disabled={pasesUsar <= 1} onClick={() => { pararAutoscroll(); setPasesUsar((v) => Math.max(1, v - 1)); }}>&minus;</button>
